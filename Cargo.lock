@@ -7526,6 +7526,7 @@ dependencies = [
 name = "yss-mv"
 version = "0.1.0"
 dependencies = [
+ "embed-resource",
  "flate2",
  "gpui-component",
  "gpui-pre",

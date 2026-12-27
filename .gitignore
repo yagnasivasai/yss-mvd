@@ -1,6 +1,3 @@
 /target
 /YSS*.exe
-/android/.gradle/
-/android/build/
-/android/local.properties
-/android/.kotlin/
+/YSS*.apk

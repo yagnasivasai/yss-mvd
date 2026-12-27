@@ -63,12 +63,3 @@ The app checks the official OpenPGP signature against the [embedded yt-dlp key](
 Updates are stored under %LOCALAPPDATA%\YSS\Tools\yt-dlp. Close the app and remove this subfolder to reset to the bundled version and clear update settings. FFmpeg, FFprobe and Deno stay pinned. A signing key change requires a new trusted app build.
 
 To run the optional live update test, set YSS_LIVE_UPDATE=1 and run cargo test --features portable live_nightly -- --ignored. The test uses a temporary directory.
-
-
-## Android personal test build
-
-On a 64-bit ARM phone running Android 10 or later, open GitHub Actions → Android APK → successful run → Artifacts → yss-mvd-android-arm64. Extract the ZIP and tap yss-mvd-arm64.apk. Allow installation from your file manager if Android asks. The APK uses a debug key. Future CI runs may use a different key, requiring uninstalling the earlier test app first.
-
-Copy a YouTube link and tap **Paste and preview**, or type a URL and press Enter. Choose video with audio, original audio, MP3, or separate tracks. Select a resolution or MP3 bitrate and tap **Download**. Keep the app open until saving finishes. Files appear in Downloads/YSS. Temporary conversion and export require additional free space.
-
-To build locally with Java 17, Android SDK 35 and Gradle 8.11.1, run 'gradle -p android assembleDebug'. The Android app uses the Android yt-dlp and FFmpeg libraries and their bundled QuickJS runtime. Tool updates are delivered with APK builds.

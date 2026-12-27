@@ -11,26 +11,43 @@ permissions:
 
 jobs:
   test:
-    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      BUILD_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: rustup update stable
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --target "$env:CARGO_BUILD_TARGET"
+      - run: rustup default stable
       - run: cargo fmt --check
       - run: python pack.py
       - run: cargo test --locked --features portable -- --include-ignored
       - run: cargo build --locked --release --features portable
       - shell: pwsh
         run: |
-          Copy-Item target/release/yss-mv.exe YSS-Portable.exe
-          $check = Start-Process ./YSS-Portable.exe -ArgumentList '--check-tools' -Wait -PassThru
+          $exe = "yss-mvd-$env:BUILD_VERSION-windows-$env:ARCH.exe"
+          Copy-Item "target/$env:CARGO_BUILD_TARGET/release/yss-mv.exe" $exe
+          $check = Start-Process (Resolve-Path $exe).Path -ArgumentList '--check-tools' -Wait -PassThru
           if ($check.ExitCode -ne 0) { throw 'Bundled tools failed verification' }
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-x64
-          path: YSS-Portable.exe
+          name: windows-${{ matrix.arch }}
+          path: yss-mvd-*-windows-${{ matrix.arch }}.exe
+          if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     needs: test
@@ -40,7 +57,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: windows-x64
-      - run: gh release create "$env:GITHUB_REF_NAME" YSS-Portable.exe --verify-tag --generate-notes --repo "$env:GITHUB_REPOSITORY"
+          pattern: windows-*
+          merge-multiple: true
+      - shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $files = @("yss-mvd-$tag-windows-x64.exe", "yss-mvd-$tag-windows-arm64.exe")
+          foreach ($file in $files) {
+            if (!(Test-Path -LiteralPath $file)) { throw "Missing $file" }
+          }
+          gh release create "$tag" @files --title "yss-mvd $tag" --verify-tag --generate-notes --repo "$env:GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

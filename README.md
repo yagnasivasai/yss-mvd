@@ -51,3 +51,16 @@ The packaging script downloads missing tools and checks their SHA-256 hashes aga
 ## Icon credits
 
 The app icon adapts the [Lucide download icon](https://lucide.dev/icons/download) with a teal background. See the [Lucide license](assets/lucide-LICENSE.txt).
+
+## Updating yt-dlp
+
+The portable app checks the selected channel on startup if 24 hours have elapsed since the last check. While open, it checks hourly whether another day has passed. **Check for updates** bypasses the timer. The daily check automatically installs verified updates on the selected channel while idle. Manual checks let you review the version before installation.
+
+Choose **Stable** (default) or **Nightly** to check that channel. Click **Install** to apply a manual update. After an HTTP 403 or extractor failure, the app checks the selected channel for a verified update and retries once. It never switches channels automatically. Switching channels can offer an older stable version. Wait for any download to finish before installing or rolling back.
+
+The app checks the official OpenPGP signature against the [embedded yt-dlp key](assets/yt-dlp-public.asc), verifies the Windows executable's SHA-256 and runs its version check before activation. Both previews and downloads use the selected executable. **Roll back** restores the previous verified version, then the bundled copy if needed. No network connection is required for rollback.
+
+Updates are stored under %LOCALAPPDATA%\YSS\Tools\yt-dlp. Close the app and remove this subfolder to reset to the bundled version and clear update settings. FFmpeg, FFprobe and Deno stay pinned. A signing key change requires a new trusted app build.
+
+To run the optional live update test, set YSS_LIVE_UPDATE=1 and run cargo test --features portable live_nightly -- --ignored. The test uses a temporary directory.
+

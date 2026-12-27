@@ -10,8 +10,12 @@ gpui_platform={package="gpui-pre-platform",version="=0.3.16",features=["font-kit
 gpui-component="0.13"
 url="2"
 serde_json="1"
+serde={version="1",features=["derive"]}
 
 windows-sys = { version = "=0.61.2", features = ["Win32_System_JobObjects", "Win32_Security","Win32_System_Threading"] }
+pgp = { version = "0.17", default-features = false }
+ureq = "3"
+anyhow = "1"
 
 [profile.dev]
 debug=0
@@ -19,7 +23,7 @@ debug=0
 
 
 [features]
-portable = ["dep:flate2","dep:sha2"]
+portable = ["dep:flate2"]
 
 [dependencies.tempfile]
 version = "3"
@@ -29,7 +33,6 @@ version="1"
 optional=true
 [dependencies.sha2]
 version="0.10"
-optional=true
 
 [profile.dev.package.sha2]
 opt-level=3

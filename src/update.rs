@@ -59,7 +59,6 @@ pub struct State {
 pub enum Action {
     Daily,
     Repair,
-    Check,
     Choose(Channel),
     Install,
     Rollback,

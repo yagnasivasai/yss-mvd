@@ -49,6 +49,8 @@ fn format_selector(mode: usize, resolution: &str) -> String {
     }
 }
 struct Panel {
+    fit_content: bool,
+    settings_open: bool,
     tools: update::State,
     updating: bool,
     update_message: String,
@@ -122,6 +124,7 @@ impl Panel {
         self.generation += 1;
         let generation = self.generation;
         self.preview = None;
+        self.fit_content = true;
         self.progress = 0.;
         self.resolution.clear();
         let link = self.link.clone();
@@ -147,6 +150,7 @@ impl Panel {
                 match result {
                     Ok(info) => {
                         s.preview = Some(info);
+                        s.fit_content = true;
                         s.resolution = s.choices().first().cloned().unwrap_or_default();
                         if s.cancel.is_none() {
                             s.status = "Ready".into()
@@ -305,52 +309,170 @@ impl Render for Panel {
                 .id(id)
                 .rounded_md()
                 .px_3()
-                .py_2()
+                .py_1p5()
                 .bg(rgb(0x263449))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(0x364861)))
         };
-        div()
+        let page = div()
+            .id("download-page")
+            .overflow_y_scroll()
             .size_full()
             .bg(rgb(0x101827))
             .text_color(rgb(0xeaf1ff))
-            .p_6()
+            .p_4()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(div().text_2xl().child("YouTube downloader"))
-            .child(
-                button("paste")
-                    .child(if self.link.is_empty() {
-                        "Paste URL from clipboard".into()
-                    } else {
-                        self.link.clone()
-                    })
-                    .truncate()
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        if s.cancel.is_none() {
-                            s.link = cx
-                                .read_from_clipboard()
-                                .and_then(|v| v.text())
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string();
-                            s.refresh(cx);
-                            cx.notify()
-                        }
-                    })),
-            )
+            .gap_2()
             .child(
                 div()
                     .flex()
-                    .gap_2()
-                    .children(MODES.iter().enumerate().map(|(i, (name, _))| {
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_2xl().child(if self.settings_open {
+                        "Settings"
+                    } else {
+                        "YouTube downloader"
+                    }))
+                    .child(
+                        button("settings")
+                            .text_sm()
+                            .child(if self.settings_open {
+                                "Back to downloads"
+                            } else {
+                                "Settings"
+                            })
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.settings_open = !s.settings_open;
+                                s.fit_content = !s.settings_open && s.preview.is_some();
+                                cx.notify()
+                            })),
+                    ),
+            );
+        if self.settings_open {
+            return page
+                .child(div().text_lg().child("yt-dlp updates"))
+                .child(div().text_sm().text_color(rgb(0xb7c9dc)).child(
+                    "Stable is recommended for daily use. Nightly includes the latest fixes.",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(rgb(0x304057))
+                        .pt_3()
+                        .text_sm()
+                        .child(div().text_color(rgb(0xb7c9dc)).child(format!(
+                            "yt-dlp   {}    {}",
+                            self.tools.active_name(),
+                            self.update_message
+                        )))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .flex_wrap()
+                                .children(
+                                    [
+                                        ("Stable", update::Channel::Stable),
+                                        ("Nightly", update::Channel::Nightly),
+                                    ]
+                                    .into_iter()
+                                    .map(|(name, channel)| {
+                                        button(name)
+                                            .when(self.tools.channel == channel, |b| {
+                                                b.bg(rgb(0x116961))
+                                            })
+                                            .child(name)
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.update_tools(update::Action::Choose(channel), cx)
+                                            }))
+                                    }),
+                                )
+                                .when_some(self.tools.candidate(), |row, tag| {
+                                    row.child(
+                                        button("install")
+                                            .bg(rgb(0x116961))
+                                            .child(format!("Install {tag}"))
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                if s.cancel.is_none() {
+                                                    s.update_tools(update::Action::Install, cx)
+                                                }
+                                            })),
+                                    )
+                                })
+                                .when_some(self.tools.rollback_name(), |row, version| {
+                                    row.child(
+                                        button("rollback")
+                                            .child(format!("Roll back to {version}"))
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                if s.cancel.is_none() {
+                                                    s.update_tools(update::Action::Rollback, cx)
+                                                }
+                                            })),
+                                    )
+                                })
+                                .when(self.updating || busy, |row| row.opacity(0.6)),
+                        ),
+                );
+        }
+        let fit = std::mem::take(&mut self.fit_content);
+        page.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .flex_none()
+                .on_children_prepainted(move |bounds, window, cx| {
+                    if !fit || window.is_maximized() || window.is_fullscreen() {
+                        return;
+                    }
+                    let Some(last) = bounds.last() else { return };
+                    let viewport = window.viewport_size();
+                    let content = last.bottom() - bounds[0].origin.y + px(92.);
+                    let frame = window.bounds().size.height - viewport.height;
+                    let Some(display) = window.display(cx) else {
+                        return;
+                    };
+                    let limit = display.visible_bounds().size.height - frame - px(24.);
+                    let height = content.max(px(400.)).min(limit);
+                    if (height - viewport.height).abs() >= px(1.) {
+                        window.defer(cx, move |win, _| win.resize(size(viewport.width, height)));
+                    }
+                })
+                .child(
+                    button("paste")
+                        .child(if self.link.is_empty() {
+                            "Paste URL from clipboard".into()
+                        } else {
+                            self.link.clone()
+                        })
+                        .truncate()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if s.cancel.is_none() {
+                                s.link = cx
+                                    .read_from_clipboard()
+                                    .and_then(|v| v.text())
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string();
+                                s.refresh(cx);
+                                cx.notify()
+                            }
+                        })),
+                )
+                .child(div().flex().gap_2().children(MODES.iter().enumerate().map(
+                    |(i, (name, _))| {
                         button(*name)
                             .when(i == self.mode, |b| b.bg(rgb(0x116961)))
                             .child(*name)
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 if s.cancel.is_none() {
                                     s.mode = i;
+                                    s.fit_content = true;
                                     if matches!(i, 0 | 3) && !s.choices().contains(&s.resolution) {
                                         s.resolution =
                                             s.choices().first().cloned().unwrap_or_default()
@@ -358,225 +480,161 @@ impl Render for Panel {
                                     cx.notify()
                                 }
                             }))
-                    })),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(0xb7c9dc))
-                    .child(MODES[self.mode].1),
-            )
-            .when_some(self.preview.as_ref(), |panel, p| {
-                panel.child(
+                    },
+                )))
+                .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .when_some(p.thumbnail.clone(), |row, path| {
-                            row.child(
-                                img(path)
-                                    .w(px(144.))
-                                    .h(px(81.))
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                        })
-                        .child(div().flex_1().child(p.title.clone())),
-                )
-            })
-            .when(self.mode != 1, |panel| {
-                let audio = self.mode == 2;
-                let choices: Vec<String> = if audio {
-                    BITRATES.iter().map(|v| v.to_string()).collect()
-                } else {
-                    self.choices().to_vec()
-                };
-                if choices.is_empty() {
-                    return panel.child(div().text_sm().child(if self.preview.is_some() {
-                        "No available video resolutions for this mode"
-                    } else {
-                        "Paste a link to see available resolutions"
-                    }));
-                }
-
-                let active = if audio {
-                    self.bitrate
-                } else {
-                    choices
-                        .iter()
-                        .position(|v| v == &self.resolution)
-                        .unwrap_or(0)
-                };
-                panel.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
                         .text_sm()
-                        .flex_wrap()
-                        .child(if audio { "MP3 bitrate" } else { "Resolution" })
-                        .children(choices.iter().enumerate().map(|(index, label)| {
-                            button(
-                                BITRATES
-                                    .get(index)
-                                    .copied()
-                                    .filter(|_| audio)
-                                    .unwrap_or("quality"),
-                            )
-                            .id(("quality", index))
-                            .when(index == active, |b| b.bg(rgb(0x116961)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .child(if audio {
-                                        format!("{} kbps", label.trim_end_matches('K'))
-                                    } else {
-                                        label.to_string()
-                                    })
-                                    .when_some(self.preview.as_ref(), |b, p| {
-                                        b.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(0xd2e7ed))
-                                                .child(p.estimate(self.mode, label)),
-                                        )
-                                    }),
-                            )
-                            .on_click(cx.listener(
-                                move |s, _, _, cx| {
-                                    if s.cancel.is_none() {
-                                        if audio {
-                                            s.bitrate = index
-                                        } else {
-                                            s.resolution = s.choices()[index].clone()
-                                        }
-                                        cx.notify()
-                                    }
-                                },
-                            ))
-                        })),
+                        .text_color(rgb(0xb7c9dc))
+                        .child(MODES[self.mode].1),
                 )
-            })
-            .child(
-                button("folder")
-                    .child(format!("Save in   {}", self.folder.display()))
-                    .truncate()
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        if s.cancel.is_some() {
-                            return;
-                        }
-                        let picker = cx.prompt_for_paths(PathPromptOptions {
-                            files: false,
-                            directories: true,
-                            multiple: false,
-                            prompt: Some("Select folder".into()),
-                        });
-                        cx.spawn(async move |view, cx| {
-                            if let Ok(Ok(Some(paths))) = picker.await {
-                                let _ = view.update(cx, |s, cx| {
-                                    if s.cancel.is_none() {
-                                        s.folder = paths[0].clone();
-                                        cx.notify()
-                                    }
-                                });
-                            }
-                        })
-                        .detach()
-                    })),
-            )
-            .child(
-                div().h(px(6.)).rounded_full().bg(rgb(0x304057)).child(
-                    div()
-                        .h_full()
-                        .rounded_full()
-                        .bg(rgb(0x52dfbf))
-                        .w(relative(self.progress)),
-                ),
-            )
-            .child(div().text_sm().child(self.status.clone()))
-            .child(
-                button("action")
-                    .bg(rgb(if busy { 0x984047 } else { 0x126e63 }))
-                    .child(if busy { "Cancel" } else { "Download" })
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        if let Some(stop) = &s.cancel {
-                            let _ = stop.send(());
-                            s.status = "Cancelling...".into()
-                        } else {
-                            s.start(cx)
-                        }
-                        cx.notify()
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(rgb(0x304057))
-                    .pt_3()
-                    .text_sm()
-                    .child(div().text_color(rgb(0xb7c9dc)).child(format!(
-                        "yt-dlp   {}    {}",
-                        self.tools.active_name(),
-                        self.update_message
-                    )))
-                    .child(
+                .when_some(self.preview.as_ref(), |panel, p| {
+                    panel.child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .flex_wrap()
-                            .children(
-                                [
-                                    ("Stable", update::Channel::Stable),
-                                    ("Nightly", update::Channel::Nightly),
-                                ]
-                                .into_iter()
-                                .map(|(name, channel)| {
-                                    button(name)
-                                        .when(self.tools.channel == channel, |b| {
-                                            b.bg(rgb(0x116961))
-                                        })
-                                        .child(name)
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            s.update_tools(update::Action::Choose(channel), cx)
-                                        }))
-                                }),
+                            .when_some(
+                                p.thumbnail.clone().filter(|_| matches!(self.mode, 0 | 3)),
+                                |row, path| {
+                                    row.child(
+                                        img(path)
+                                            .w(px(96.))
+                                            .h(px(54.))
+                                            .object_fit(ObjectFit::Contain),
+                                    )
+                                },
                             )
-                            .child(button("check").child("Check for updates").on_click(
-                                cx.listener(|s, _, _, cx| {
-                                    s.update_tools(update::Action::Check, cx)
-                                }),
-                            ))
-                            .when_some(self.tools.candidate(), |row, tag| {
-                                row.child(
-                                    button("install")
-                                        .bg(rgb(0x116961))
-                                        .child(format!("Install {tag}"))
-                                        .on_click(cx.listener(|s, _, _, cx| {
-                                            if s.cancel.is_none() {
-                                                s.update_tools(update::Action::Install, cx)
-                                            }
-                                        })),
+                            .child(div().flex_1().truncate().child(p.title.clone())),
+                    )
+                })
+                .when(self.mode != 1, |panel| {
+                    let audio = self.mode == 2;
+                    let choices: Vec<String> = if audio {
+                        BITRATES.iter().map(|v| v.to_string()).collect()
+                    } else {
+                        self.choices().to_vec()
+                    };
+                    if choices.is_empty() {
+                        return panel.child(div().text_sm().child(if self.preview.is_some() {
+                            "No available video resolutions for this mode"
+                        } else {
+                            "Paste a link to see available resolutions"
+                        }));
+                    }
+
+                    let active = if audio {
+                        self.bitrate
+                    } else {
+                        choices
+                            .iter()
+                            .position(|v| v == &self.resolution)
+                            .unwrap_or(0)
+                    };
+                    panel.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .flex_wrap()
+                            .child(if audio { "MP3 bitrate" } else { "Resolution" })
+                            .children(choices.iter().enumerate().map(|(index, label)| {
+                                button(
+                                    BITRATES
+                                        .get(index)
+                                        .copied()
+                                        .filter(|_| audio)
+                                        .unwrap_or("quality"),
                                 )
-                            })
-                            .when_some(self.tools.rollback_name(), |row, version| {
-                                row.child(
-                                    button("rollback")
-                                        .child(format!("Roll back to {version}"))
-                                        .on_click(cx.listener(|s, _, _, cx| {
-                                            if s.cancel.is_none() {
-                                                s.update_tools(update::Action::Rollback, cx)
-                                            }
-                                        })),
+                                .id(("quality", index))
+                                .when(index == active, |b| b.bg(rgb(0x116961)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .child(if audio {
+                                            format!("{} kbps", label.trim_end_matches('K'))
+                                        } else {
+                                            label.to_string()
+                                        })
+                                        .when_some(self.preview.as_ref(), |b, p| {
+                                            b.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(0xd2e7ed))
+                                                    .child(p.estimate(self.mode, label)),
+                                            )
+                                        }),
                                 )
+                                .on_click(cx.listener(
+                                    move |s, _, _, cx| {
+                                        if s.cancel.is_none() {
+                                            if audio {
+                                                s.bitrate = index
+                                            } else {
+                                                s.resolution = s.choices()[index].clone()
+                                            }
+                                            cx.notify()
+                                        }
+                                    },
+                                ))
+                            })),
+                    )
+                })
+                .child(
+                    button("folder")
+                        .child(format!("Save in   {}", self.folder.display()))
+                        .truncate()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if s.cancel.is_some() {
+                                return;
+                            }
+                            let picker = cx.prompt_for_paths(PathPromptOptions {
+                                files: false,
+                                directories: true,
+                                multiple: false,
+                                prompt: Some("Select folder".into()),
+                            });
+                            cx.spawn(async move |view, cx| {
+                                if let Ok(Ok(Some(paths))) = picker.await {
+                                    let _ = view.update(cx, |s, cx| {
+                                        if s.cancel.is_none() {
+                                            s.folder = paths[0].clone();
+                                            cx.notify()
+                                        }
+                                    });
+                                }
                             })
-                            .when(self.updating || busy, |row| row.opacity(0.6)),
+                            .detach()
+                        })),
+                )
+                .child(
+                    div().h(px(6.)).rounded_full().bg(rgb(0x304057)).child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(0x52dfbf))
+                            .w(relative(self.progress)),
                     ),
-            )
+                )
+                .child(div().text_sm().child(self.status.clone()))
+                .child(
+                    button("action")
+                        .bg(rgb(if busy { 0x984047 } else { 0x126e63 }))
+                        .child(if busy { "Cancel" } else { "Download" })
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(stop) = &s.cancel {
+                                let _ = stop.send(());
+                                s.status = "Cancelling...".into()
+                            } else {
+                                s.start(cx)
+                            }
+                            cx.notify()
+                        })),
+                ),
+        )
     }
 }
 fn download(
@@ -677,7 +735,7 @@ fn main() -> std::io::Result<()> {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(880.), px(835.)),
+                    size(px(640.), px(400.)),
                     cx,
                 ))),
                 ..Default::default()
@@ -687,6 +745,8 @@ fn main() -> std::io::Result<()> {
                     .join("Downloads");
                 let view = cx.new(|cx| {
                     let mut panel = Panel {
+                        fit_content: false,
+                        settings_open: false,
                         tools: update::current(),
                         updating: false,
                         update_message: String::new(),

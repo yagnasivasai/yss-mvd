@@ -54,7 +54,7 @@ The app icon adapts the [Lucide download icon](https://lucide.dev/icons/download
 
 ## Updating yt-dlp
 
-The portable app checks the selected channel on startup if 24 hours have elapsed since the last check. While open, it checks hourly whether another day has passed. **Check for updates** bypasses the timer. The daily check automatically installs verified updates on the selected channel while idle. Manual checks let you review the version before installation.
+The portable app checks the selected channel on startup if 24 hours have elapsed since the last check. While open, it checks hourly whether another day has passed. The daily check automatically installs verified updates on the selected channel while idle. Manual checks let you review the version before installation.
 
 Choose **Stable** (default) or **Nightly** to check that channel. Click **Install** to apply a manual update. After an HTTP 403 or extractor failure, the app checks the selected channel for a verified update and retries once. It never switches channels automatically. Switching channels can offer an older stable version. Wait for any download to finish before installing or rolling back.
 

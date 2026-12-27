@@ -2,6 +2,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 mod job;
+mod preview;
 use gpui_component::Root;
 use std::{
     io::{BufRead, BufReader},
@@ -14,20 +15,108 @@ use std::{
 };
 
 const MODES: [(&str, &str); 4] = [
-    ("Video + audio", "bv*+ba/b"),
-    ("Original audio", "ba"),
-    ("MP3 audio", "ba/b"),
-    ("Separate tracks", "bv,ba"),
+    (
+        "Video + audio",
+        "One video with sound. Choose an available resolution.",
+    ),
+    (
+        "Original audio",
+        "Audio only in the source format, usually M4A or WebM. No conversion.",
+    ),
+    (
+        "MP3 audio",
+        "Converts audio to MP3. Higher bitrates use more space and can preserve more detail.",
+    ),
+    (
+        "Separate tracks",
+        "Silent video and audio in two files. Choose the video resolution.",
+    ),
 ];
+
+const BITRATES: &[&str] = &["128K", "192K", "256K", "320K"];
+
+fn format_selector(mode: usize, resolution: &str) -> String {
+    let limit = resolution
+        .strip_suffix('p')
+        .map(|h| format!("[height={h}]"))
+        .unwrap_or_default();
+    match mode {
+        0 => format!("bv*{limit}+ba/b{limit}"),
+        1 => "ba".into(),
+        2 => "ba/b".into(),
+        _ => format!("bv{limit},ba"),
+    }
+}
 struct Panel {
     link: String,
+    preview: Option<preview::Preview>,
+    generation: u64,
     folder: PathBuf,
     mode: usize,
+    resolution: String,
+    bitrate: usize,
     status: String,
     progress: f32,
     cancel: Option<Sender<()>>,
 }
 impl Panel {
+    fn choices(&self) -> &[String] {
+        self.preview
+            .as_ref()
+            .map(|p| {
+                if self.mode == 3 {
+                    p.separate.as_slice()
+                } else {
+                    p.combined.as_slice()
+                }
+            })
+            .unwrap_or_default()
+    }
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        self.preview = None;
+        self.progress = 0.;
+        self.resolution.clear();
+        let link = self.link.clone();
+        if !url::Url::parse(&link).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.host_str().is_some_and(|h| {
+                    h == "youtu.be" || h == "youtube.com" || h.ends_with(".youtube.com")
+                })
+        }) {
+            self.status = "Paste a YouTube URL".into();
+            return;
+        }
+        self.status = "Loading video details...".into();
+        let task = cx
+            .background_executor()
+            .spawn(async move { preview::load(link) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |s, cx| {
+                if generation != s.generation {
+                    return;
+                }
+                match result {
+                    Ok(info) => {
+                        s.preview = Some(info);
+                        s.resolution = s.choices().first().cloned().unwrap_or_default();
+                        if s.cancel.is_none() {
+                            s.status = "Ready".into()
+                        }
+                    }
+                    Err(e) => {
+                        if s.cancel.is_none() {
+                            s.status = format!("Preview unavailable: {e}")
+                        }
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
     fn start(&mut self, cx: &mut Context<Self>) {
         let Ok(url) = url::Url::parse(&self.link) else {
             self.status = "Paste a YouTube link first".into();
@@ -43,13 +132,19 @@ impl Panel {
         }
         let folder = self.folder.clone();
         let mode = self.mode;
+        let resolution = self.resolution.clone();
+        if matches!(self.mode, 0 | 3) && resolution.is_empty() {
+            self.status = "Wait for available resolutions or paste the link again.".into();
+            return;
+        }
+        let bitrate = self.bitrate;
         let (stop, signal) = channel();
         let (send, events) = channel();
         self.cancel = Some(stop);
         self.progress = 0.;
         self.status = "Connecting...".into();
         thread::spawn(move || {
-            let result = download(folder, mode, url, signal, send.clone())
+            let result = download(folder, mode, resolution, bitrate, url, signal, send.clone())
                 .unwrap_or_else(|e| format!("Download process failed. {e}"));
             let _ = send.send((result, None));
         });
@@ -161,6 +256,7 @@ impl Render for Panel {
                                 .unwrap_or_default()
                                 .trim()
                                 .to_string();
+                            s.refresh(cx);
                             cx.notify()
                         }
                     })),
@@ -176,11 +272,113 @@ impl Render for Panel {
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 if s.cancel.is_none() {
                                     s.mode = i;
+                                    if matches!(i, 0 | 3) && !s.choices().contains(&s.resolution) {
+                                        s.resolution =
+                                            s.choices().first().cloned().unwrap_or_default()
+                                    }
                                     cx.notify()
                                 }
                             }))
                     })),
             )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0xb7c9dc))
+                    .child(MODES[self.mode].1),
+            )
+            .when_some(self.preview.as_ref(), |panel, p| {
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .when_some(p.thumbnail.clone(), |row, path| {
+                            row.child(
+                                img(path)
+                                    .w(px(144.))
+                                    .h(px(81.))
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                        })
+                        .child(div().flex_1().child(p.title.clone())),
+                )
+            })
+            .when(self.mode != 1, |panel| {
+                let audio = self.mode == 2;
+                let choices: Vec<String> = if audio {
+                    BITRATES.iter().map(|v| v.to_string()).collect()
+                } else {
+                    self.choices().to_vec()
+                };
+                if choices.is_empty() {
+                    return panel.child(div().text_sm().child(if self.preview.is_some() {
+                        "No available video resolutions for this mode"
+                    } else {
+                        "Paste a link to see available resolutions"
+                    }));
+                }
+
+                let active = if audio {
+                    self.bitrate
+                } else {
+                    choices
+                        .iter()
+                        .position(|v| v == &self.resolution)
+                        .unwrap_or(0)
+                };
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .flex_wrap()
+                        .child(if audio { "MP3 bitrate" } else { "Resolution" })
+                        .children(choices.iter().enumerate().map(|(index, label)| {
+                            button(
+                                BITRATES
+                                    .get(index)
+                                    .copied()
+                                    .filter(|_| audio)
+                                    .unwrap_or("quality"),
+                            )
+                            .id(("quality", index))
+                            .when(index == active, |b| b.bg(rgb(0x116961)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .child(if audio {
+                                        format!("{} kbps", label.trim_end_matches('K'))
+                                    } else {
+                                        label.to_string()
+                                    })
+                                    .when_some(self.preview.as_ref(), |b, p| {
+                                        b.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0xd2e7ed))
+                                                .child(p.estimate(self.mode, label)),
+                                        )
+                                    }),
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    if s.cancel.is_none() {
+                                        if audio {
+                                            s.bitrate = index
+                                        } else {
+                                            s.resolution = s.choices()[index].clone()
+                                        }
+                                        cx.notify()
+                                    }
+                                },
+                            ))
+                        })),
+                )
+            })
             .child(
                 button("folder")
                     .child(format!("Save in   {}", self.folder.display()))
@@ -237,41 +435,13 @@ impl Render for Panel {
 fn download(
     folder: PathBuf,
     mode: usize,
+    resolution: String,
+    bitrate: usize,
     url: url::Url,
     signal: Receiver<()>,
     send: Sender<(String, Option<f32>)>,
 ) -> std::io::Result<String> {
-    #[cfg(feature = "portable")]
-    let runtime = Some(unpack()?);
-    #[cfg(not(feature = "portable"))]
-    let runtime: Option<PathBuf> = None;
-    let runtime = runtime.unwrap_or_else(|| {
-        std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("../runtime")
-    });
-    let mut cmd = if runtime.join("yt-dlp.exe").is_file() {
-        let mut local = Command::new(runtime.join("yt-dlp.exe"));
-        local
-            .arg("--ffmpeg-location")
-            .arg(&runtime)
-            .arg("--js-runtimes")
-            .arg(format!("deno:{}", runtime.join("deno.exe").display()));
-        local
-    } else if runtime.join("bin/yt-dlp.exe").is_file() {
-        let mut local = Command::new(runtime.join("bin/yt-dlp.exe"));
-        local
-            .env("PYTHONPATH", &runtime)
-            .arg("--ffmpeg-location")
-            .arg(&runtime)
-            .arg("--js-runtimes")
-            .arg(format!("deno:{}", runtime.join("deno.exe").display()));
-        local
-    } else {
-        Command::new("yt-dlp")
-    };
+    let mut cmd = downloader()?;
     cmd.creation_flags(0x08000000)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -288,12 +458,26 @@ fn download(
         .arg(folder)
         .args([
             "-o",
-            "%(title).140s [%(id)s].%(format_id)s.%(ext)s",
+            if mode == 2 {
+                format!(
+                    "%(title).140s [%(id)s].%(format_id)s.{}.%(ext)s",
+                    BITRATES[bitrate]
+                )
+            } else {
+                "%(title).140s [%(id)s].%(format_id)s.%(ext)s".into()
+            }
+            .as_str(),
             "-f",
-            MODES[mode].1,
+            &format_selector(mode, &resolution),
         ]);
     if mode == 2 {
-        cmd.args(["-x", "--audio-format", "mp3"]);
+        cmd.args([
+            "-x",
+            "--audio-format",
+            "mp3",
+            "--audio-quality",
+            BITRATES[bitrate],
+        ]);
     }
     cmd.arg("--").arg(url.as_str());
     run(cmd, signal, send)
@@ -323,7 +507,7 @@ fn main() -> std::io::Result<()> {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(640.), px(420.)),
+                    size(px(850.), px(720.)),
                     cx,
                 ))),
                 ..Default::default()
@@ -335,6 +519,10 @@ fn main() -> std::io::Result<()> {
                     link: String::new(),
                     folder,
                     mode: 0,
+                    resolution: String::new(),
+                    preview: None,
+                    generation: 0,
+                    bitrate: 1,
                     status: "Ready".into(),
                     progress: 0.,
                     cancel: None,
@@ -348,53 +536,8 @@ fn main() -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Command, Duration, channel, run};
-
-    #[test]
-    fn reads_progress() {
-        let (_stop, signal) = channel();
-        let (send, events) = channel();
-        let mut cmd = Command::new("cmd.exe");
-        cmd.args(["/d", "/c", "echo P 42.5%"]);
-        assert_eq!(run(cmd, signal, send).unwrap(), "Saved");
-        assert_eq!(
-            events.recv_timeout(Duration::from_secs(3)).unwrap().1,
-            Some(0.425)
-        );
-    }
-
-    #[test]
-    fn cancels_worker() {
-        let (stop, signal) = channel();
-        let (send, _) = channel();
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args(["-NoProfile", "-Command", "Start-Sleep 10"]);
-        stop.send(()).unwrap();
-        assert_eq!(run(cmd, signal, send).unwrap(), "Cancelled");
-    }
-    #[test]
-    #[ignore = "requires local FFmpeg"]
-    fn cancels_ffmpeg_child() {
-        let (stop, signal) = channel();
-        let (send, events) = channel();
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args(["-NoProfile","-Command",r#"$p=Start-Process -PassThru -NoNewWindow target/runtime/ffmpeg.exe -ArgumentList '-v error -re -f lavfi -i anullsrc -f null -'; Start-Sleep -Milliseconds 700; if (!$p.HasExited) { Write-Output '[running]' }; $p.WaitForExit(); Write-Output '[exited]'"#]);
-        let worker = std::thread::spawn(move || run(cmd, signal, send));
-        assert_eq!(
-            events.recv_timeout(Duration::from_secs(10)).unwrap().0,
-            "[running]"
-        );
-        stop.send(()).unwrap();
-        assert_eq!(worker.join().unwrap().unwrap(), "Cancelled");
-        // The inherited stdout pipe closes only once FFmpeg also exits.
-        assert!(matches!(
-            events.recv_timeout(Duration::from_secs(3)),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-        ));
-    }
-}
-
+#[path = "../tests/worker.rs"]
+mod tests;
 #[cfg(feature = "portable")]
 fn unpack() -> std::io::Result<PathBuf> {
     use sha2::{Digest, Sha256};
@@ -433,4 +576,40 @@ fn unpack() -> std::io::Result<PathBuf> {
     tool!("ffprobe");
     tool!("deno");
     Ok(dir)
+}
+
+fn downloader() -> std::io::Result<Command> {
+    #[cfg(feature = "portable")]
+    let runtime = Some(unpack()?);
+    #[cfg(not(feature = "portable"))]
+    let runtime: Option<PathBuf> = None;
+    let runtime = runtime.unwrap_or_else(|| {
+        std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("../runtime")
+    });
+    let mut cmd = if runtime.join("yt-dlp.exe").is_file() {
+        let mut local = Command::new(runtime.join("yt-dlp.exe"));
+        local
+            .arg("--ffmpeg-location")
+            .arg(&runtime)
+            .arg("--js-runtimes")
+            .arg(format!("deno:{}", runtime.join("deno.exe").display()));
+        local
+    } else if runtime.join("bin/yt-dlp.exe").is_file() {
+        let mut local = Command::new(runtime.join("bin/yt-dlp.exe"));
+        local
+            .env("PYTHONPATH", &runtime)
+            .arg("--ffmpeg-location")
+            .arg(&runtime)
+            .arg("--js-runtimes")
+            .arg(format!("deno:{}", runtime.join("deno.exe").display()));
+        local
+    } else {
+        Command::new("yt-dlp")
+    };
+    cmd.creation_flags(0x08000000);
+    Ok(cmd)
 }

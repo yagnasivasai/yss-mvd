@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name="yss-mv"
 version="0.1.0"
 edition="2024"
@@ -8,6 +9,7 @@ gpui={package="gpui-pre",version="=0.3.16"}
 gpui_platform={package="gpui-pre-platform",version="=0.3.16",features=["font-kit"]}
 gpui-component="0.13"
 url="2"
+serde_json="1"
 
 windows-sys = { version = "=0.61.2", features = ["Win32_System_JobObjects", "Win32_Security","Win32_System_Threading"] }
 
@@ -17,11 +19,10 @@ debug=0
 
 
 [features]
-portable = ["dep:tempfile","dep:flate2","dep:sha2"]
+portable = ["dep:flate2","dep:sha2"]
 
 [dependencies.tempfile]
 version = "3"
-optional = true
 
 [dependencies.flate2]
 version="1"

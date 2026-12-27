@@ -1,0 +1,46 @@
+name: Windows CI
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: rustup update stable
+      - run: cargo fmt --check
+      - run: python pack.py
+      - run: cargo test --locked --features portable -- --include-ignored
+      - run: cargo build --locked --release --features portable
+      - shell: pwsh
+        run: |
+          Copy-Item target/release/yss-mv.exe YSS-Portable.exe
+          $check = Start-Process ./YSS-Portable.exe -ArgumentList '--check-tools' -Wait -PassThru
+          if ($check.ExitCode -ne 0) { throw 'Bundled tools failed verification' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: YSS-Portable.exe
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: test
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+      - run: gh release create "$env:GITHUB_REF_NAME" YSS-Portable.exe --verify-tag --generate-notes --repo "$env:GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

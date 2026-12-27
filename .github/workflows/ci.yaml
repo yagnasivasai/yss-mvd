@@ -17,8 +17,27 @@ permissions:
   contents: read
 
 jobs:
+  validate:
+    runs-on: windows-2022
+    env:
+      BUILD_VERSION: ${{ inputs.release_tag || github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || github.sha }}
+    steps:
+      - name: Validate release tag
+        if: inputs.release_tag || github.event_name == 'release' || github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          if ($env:BUILD_VERSION -cnotmatch '^v[0-9][0-9A-Za-z._-]*$') { throw 'Expected a version tag such as v1.0.0' }
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo +stable fmt --check
+
   test:
-    strategy:
+    needs: validate
+    strategy: &windows
       fail-fast: false
       matrix:
         include:
@@ -29,47 +48,65 @@ jobs:
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
-    env:
+    env: &build_env
       CARGO_BUILD_TARGET: ${{ matrix.target }}
       BUILD_VERSION: ${{ inputs.release_tag || github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || github.sha }}
       ARCH: ${{ matrix.arch }}
     steps:
-      - name: Validate release tag
-        if: inputs.release_tag || github.event_name == 'release' || github.ref_type == 'tag'
-        shell: pwsh
-        run: |
-          if ($env:BUILD_VERSION -cnotmatch '^v[0-9][0-9A-Za-z._-]*$') { throw 'Expected a version tag such as v1.0.0' }
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
-          persist-credentials: false
+      - *checkout
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
       - run: rustup toolchain install stable --profile minimal --component rustfmt --target "$env:CARGO_BUILD_TARGET"
       - run: rustup default stable
-      - run: cargo fmt --check
       - run: python pack.py
       - run: cargo test --locked --features portable -- --include-ignored
+
+  build:
+    needs: test
+    strategy: *windows
+    runs-on: ${{ matrix.runner }}
+    env: *build_env
+    steps:
+      - *checkout
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --target "$env:CARGO_BUILD_TARGET"
+      - run: rustup default stable
+      - run: python pack.py
       - run: cargo build --locked --release --features portable
       - shell: pwsh
         run: |
-          $exe = "yss-mvd-$env:BUILD_VERSION-windows-$env:ARCH.exe"
-          Copy-Item "target/$env:CARGO_BUILD_TARGET/release/yss-mv.exe" $exe
-          $check = Start-Process (Resolve-Path $exe).Path -ArgumentList '--check-tools' -Wait -PassThru
-          if ($check.ExitCode -ne 0) { throw 'Bundled tools failed verification' }
+          Copy-Item "target/$env:CARGO_BUILD_TARGET/release/yss-mv.exe" "yss-mvd-$env:BUILD_VERSION-windows-$env:ARCH.exe"
       - uses: actions/upload-artifact@v6
         with:
           name: windows-${{ matrix.arch }}
           path: yss-mvd-*-windows-${{ matrix.arch }}.exe
           if-no-files-found: error
+
+  verify:
+    needs: build
+    strategy: *windows
+    runs-on: ${{ matrix.runner }}
+    env: *build_env
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-${{ matrix.arch }}
+      - shell: pwsh
+        run: |
+          $exe = "yss-mvd-$env:BUILD_VERSION-windows-$env:ARCH.exe"
+          $check = Start-Process (Resolve-Path $exe).Path -ArgumentList '--check-tools' -Wait -PassThru
+          if ($check.ExitCode -ne 0) { throw 'Bundled tools failed verification' }
+
   release:
     if: >-
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     concurrency: publish-${{ inputs.release_tag || github.event.release.tag_name || github.ref_name }}
-    needs: test
+    needs: verify
     runs-on: windows-2022
     permissions:
       contents: write
